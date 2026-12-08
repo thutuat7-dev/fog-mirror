@@ -1,0 +1,1478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>fog</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141517;
+      color: #f4f1ea;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Hidden raw camera feed */
+    #camera {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Main mirror canvas */
+    #mirror {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #141517;
+    }
+
+    /* Subtle shutter flash overlay */
+    #flash {
+      position: fixed;
+      inset: 0;
+      background: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 25;
+      transition: opacity 240ms ease-out;
+    }
+    #flash.active {
+      opacity: 0.55;
+      transition: none;
+    }
+
+    /* Live HUD controls */
+    #hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+      opacity: 0;
+      transition: opacity 420ms ease;
+    }
+    #hud.visible {
+      opacity: 1;
+    }
+
+    /* Brush-size slider pill — exact bottom-left frosted pill */
+    .brush-pill {
+      position: fixed;
+      left: 24px;
+      bottom: 24px;
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+    }
+
+    .brush-pill label {
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      text-transform: lowercase;
+      color: rgba(255, 255, 255, 0.92);
+      cursor: pointer;
+      line-height: 1;
+    }
+
+    .brush-pill input[type="range"] {
+      width: 112px;
+      height: 4px;
+      accent-color: #ffffff;
+      cursor: pointer;
+      background: transparent;
+      outline: none;
+    }
+
+    /* Camera-shutter button — bottom-right corner */
+    .shutter-btn {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      pointer-events: auto;
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.72);
+      background: rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 120ms ease, background 160ms ease, border-color 160ms ease;
+    }
+
+    .shutter-btn::after {
+      content: "";
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.92);
+      transition: transform 120ms ease, background 160ms ease;
+    }
+
+    .shutter-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.92);
+    }
+
+    .shutter-btn:hover::after {
+      background: #ffffff;
+    }
+
+    .shutter-btn:active {
+      transform: scale(0.94);
+    }
+
+    .shutter-btn:active::after {
+      transform: scale(0.9);
+    }
+
+    /* Subtle fading shortcut whisper at top center */
+    .hint-bar {
+      position: fixed;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(20, 21, 23, 0.28);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 12px;
+      letter-spacing: 0.02em;
+      color: rgba(255, 255, 255, 0.78);
+      white-space: nowrap;
+      opacity: 0;
+      transition: opacity 700ms ease;
+      pointer-events: none;
+    }
+
+    .hint-bar.show {
+      opacity: 1;
+    }
+
+    /* Start Screen */
+    #start-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background:
+        radial-gradient(ellipse 75% 65% at 50% 42%, rgba(242, 238, 231, 0.22) 0%, rgba(214, 210, 203, 0.08) 42%, rgba(20, 21, 23, 0.96) 100%),
+        linear-gradient(160deg, #25272b 0%, #16171a 60%, #1c1d20 100%);
+      transition: opacity 480ms ease, visibility 480ms ease;
+    }
+
+    #start-screen.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .start-card {
+      position: relative;
+      width: 100%;
+      max-width: 440px;
+      padding: 46px 38px 38px;
+      border-radius: 28px;
+      background: rgba(242, 238, 231, 0.08);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      border: 1px solid rgba(242, 238, 231, 0.18);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45);
+      text-align: center;
+    }
+
+    .title {
+      font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+      font-size: 54px;
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      color: #f6f3ec;
+      margin-bottom: 16px;
+    }
+
+    .subtitle {
+      font-size: 15px;
+      line-height: 1.6;
+      color: rgba(244, 241, 234, 0.76);
+      margin-bottom: 28px;
+    }
+
+    .gestures {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 30px;
+      padding: 14px 10px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .gesture-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .gesture-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(246, 243, 236, 0.92);
+      letter-spacing: 0.01em;
+    }
+
+    .gesture-desc {
+      font-size: 11px;
+      color: rgba(244, 241, 234, 0.58);
+      line-height: 1.35;
+    }
+
+    #start-btn {
+      width: 100%;
+      padding: 15px 24px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.36);
+      background: rgba(246, 243, 236, 0.94);
+      color: #16171a;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      transition: transform 140ms ease, background 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    #start-btn:hover:not(:disabled) {
+      background: #ffffff;
+      transform: translateY(-1px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+    }
+
+    #start-btn:active:not(:disabled) {
+      transform: translateY(0) scale(0.985);
+    }
+
+    #start-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .privacy-note {
+      margin-top: 20px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: rgba(244, 241, 234, 0.62);
+    }
+
+    .keys-note {
+      margin-top: 12px;
+      font-size: 11.5px;
+      color: rgba(244, 241, 234, 0.44);
+      letter-spacing: 0.02em;
+    }
+
+    #error-box {
+      display: none;
+      margin-top: 20px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(214, 78, 78, 0.16);
+      border: 1px solid rgba(244, 134, 134, 0.38);
+      color: #ffdede;
+      font-size: 13px;
+      line-height: 1.55;
+      text-align: left;
+    }
+
+    #error-box.visible {
+      display: block;
+    }
+
+    #error-box code {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.32);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      color: #fff3d6;
+    }
+  </style>
+</head>
+<body>
+  <video id="camera" playsinline muted></video>
+  <canvas id="mirror"></canvas>
+  <div id="flash"></div>
+
+  <div id="hud">
+    <div class="hint-bar" id="hint-bar">Space to fog &middot; C to clear &middot; S to save &middot; Esc to exit</div>
+
+    <div class="brush-pill">
+      <label for="brush-slider">brush</label>
+      <input id="brush-slider" type="range" min="7" max="38" value="15" step="1" aria-label="brush size">
+    </div>
+
+    <button id="shutter-btn" class="shutter-btn" type="button" aria-label="Save snapshot" title="Save PNG (S)"></button>
+  </div>
+
+  <main id="start-screen">
+    <section class="start-card">
+      <h1 class="title">fog</h1>
+      <p class="subtitle">
+        A fogged bathroom mirror. Breathe to mist the glass, make an OK pinch to draw, or close your fist to stop and swipe it clear.
+      </p>
+
+      <div class="gestures">
+        <div class="gesture-item">
+          <span class="gesture-name">breathe</span>
+          <span class="gesture-desc">blow at the mic or hold Space</span>
+        </div>
+        <div class="gesture-item">
+          <span class="gesture-name">ok pinch</span>
+          <span class="gesture-desc">touch thumb &amp; index, 3 fingers up</span>
+        </div>
+        <div class="gesture-item">
+          <span class="gesture-name">fist</span>
+          <span class="gesture-desc">close to stop &middot; swipe to wipe</span>
+        </div>
+      </div>
+
+      <button id="start-btn" type="button">open mirror</button>
+
+      <p class="privacy-note">
+        Everything runs in your browser. No frames, audio, or data ever leave your machine.
+      </p>
+      <p class="keys-note">
+        Space fog &middot; C clear &middot; S save &middot; Esc exit
+      </p>
+
+      <div id="error-box" role="alert"></div>
+    </section>
+  </main>
+
+  <!-- Pinned MediaPipe builds (no camera_utils) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js" crossorigin="anonymous"></script>
+
+  <script>
+    'use strict';
+
+    // Exact pinned MediaPipe CDN bases
+    const HANDS_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240';
+    const FACE_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229';
+
+    // Tuned constants
+    const INITIAL_FOG_OPACITY = 0.55;
+    const FROST_BLUR_CSS = 18;
+    const FROST_BRIGHTNESS = 1.18;
+    const FROST_TINT_RGB = 'rgb(242, 238, 231)';
+    const FROST_TINT_ALPHA = 0.62;
+
+    const BREATH_BLOBS_PER_BURST = 12;
+    const BREATH_SPREAD_RATIO = 1.45;
+    const BREATH_REACH_RATIO = 0.43;
+    const BREATH_BLOB_BLUR_RATIO = 0.60;
+    const BREATH_BLOB_OPACITY = 0.36;
+    const FACE_DETECT_INTERVAL = 5;
+    const FOG_CENTER_EASE = 0.4;
+
+    const BREATH_TRIGGER_OFFSET = 0.0025;
+    const BREATH_FULL_OFFSET = 0.003;
+    const FLOOR_DECAY_DOWN = 0.05;
+    const FLOOR_RISE_UP = 0.0008;
+    const KEYSTROKE_MUTE_MS = 300;
+
+    // OK-sign pinch hysteresis (thumb+index touch while middle/ring/pinky are extended)
+    const PINCH_DOWN_THRESHOLD = 0.30;
+    const PINCH_UP_THRESHOLD = 0.46;
+    const OK_OTHER_EXTENDED_RATIO = 1.08;
+    const FIST_CURLED_RATIO = 1.0;
+    const FIST_CONFIRM_FRAMES = 3;
+    const SMOOTH_PASS1_EASE = 0.45;
+    const SMOOTH_PASS2_EASE = 0.28;
+    const STAR_EASE = 0.55;
+    const TREMOR_WIDTH_RATIO = 0.0006;
+    const HAND_VANISH_GRACE_MS = 250;
+    const RELEASE_CONSECUTIVE_FRAMES = 2;
+
+    const FIST_WIPE_RADIUS_MULT = 1.6;
+    const FIST_WIPE_STAMP_OPACITY = 0.34;
+    const FIST_WIPE_MAX_STAMPS = 40;
+    const FIST_WIPE_JUMP_RATIO = 0.30;
+
+    // DOM elements
+    const video = document.getElementById('camera');
+    const mirrorCanvas = document.getElementById('mirror');
+    const ctx = mirrorCanvas.getContext('2d');
+    const startScreen = document.getElementById('start-screen');
+    const startBtn = document.getElementById('start-btn');
+    const errorBox = document.getElementById('error-box');
+    const hud = document.getElementById('hud');
+    const hintBar = document.getElementById('hint-bar');
+    const brushSlider = document.getElementById('brush-slider');
+    const shutterBtn = document.getElementById('shutter-btn');
+    const flashEl = document.getElementById('flash');
+
+    // Offscreen layers:
+    // Layer 2: fogCanvas (stores only fog amount in alpha channel)
+    // Layer 3: frostCanvas (blurred, brightened, tinted camera masked by fogCanvas)
+    const fogCanvas = document.createElement('canvas');
+    const fogCtx = fogCanvas.getContext('2d');
+    const frostCanvas = document.createElement('canvas');
+    const frostCtx = frostCanvas.getContext('2d');
+
+    // Pre-rendered Gaussian-blurred breath blob stamp (exact 0.60 * radius blur)
+    const breathStamp = createBreathStamp();
+
+    // Display & scaling state
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let canvasW = 0;
+    let canvasH = 0;
+    let brushRadiusCss = Number(brushSlider.value);
+
+    // Session state
+    let isRunning = false;
+    let rafId = 0;
+    let frameCount = 0;
+    let mediaStream = null;
+    let audioCtx = null;
+    let analyser = null;
+    let audioData = null;
+    let hintTimeoutId = 0;
+
+    // MediaPipe instances & busy flags (single-flight gating)
+    let hands = null;
+    let faceDetection = null;
+    let mediaPipeReady = false;
+    let handsBusy = false;
+    let faceBusy = false;
+
+    // Breath & noise floor state
+    let noiseFloor = 0;
+    let audioWarmupFrames = 0;
+    let lastKeystrokeTime = -Infinity;
+    let spaceHeld = false;
+
+    // Mouth / fog centre state
+    let targetMouthX = 0;
+    let targetMouthY = 0;
+    let fogCenterX = 0;
+    let fogCenterY = 0;
+
+    // Hand tracking & drawing state
+    let isDrawing = false;
+    let handVisible = false;
+    let handMissingSince = 0;
+    let consecutivePointFrames = 0;
+    let consecutiveReleasedFrames = 0;
+    let rawPinchX = 0;
+    let rawPinchY = 0;
+    let smooth1X = 0;
+    let smooth1Y = 0;
+    let brushX = 0;
+    let brushY = 0;
+    let prevPtX = 0;
+    let prevPtY = 0;
+    let prevMidX = 0;
+    let prevMidY = 0;
+    let hasStrokePoint = false;
+
+    // Glowing fingertip star & hover aim state
+    let starX = 0;
+    let starY = 0;
+    let starAlpha = 0;
+    let hoverAlpha = 0;
+    let starInitialized = false;
+
+    // Fist wipe state
+    let isFistActive = false;
+    let consecutiveFistFrames = 0;
+    let lastWipeX = 0;
+    let lastWipeY = 0;
+    let hasLastWipe = false;
+    let wipeCarry = 0;
+
+    function createBreathStamp() {
+      const size = 256;
+      const baseRadius = 40;
+      const blurPx = baseRadius * BREATH_BLOB_BLUR_RATIO;
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const sctx = c.getContext('2d');
+      sctx.filter = `blur(${blurPx}px)`;
+      sctx.fillStyle = '#ffffff';
+      sctx.beginPath();
+      sctx.arc(size * 0.5, size * 0.5, baseRadius, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.filter = 'none';
+      return { canvas: c, size, baseRadius };
+    }
+
+    function showError(htmlMessage) {
+      errorBox.innerHTML = htmlMessage;
+      errorBox.classList.add('visible');
+    }
+
+    function clearError() {
+      errorBox.textContent = '';
+      errorBox.classList.remove('visible');
+    }
+
+    function checkSecureOriginOnLoad() {
+      if (window.location.protocol === 'file:' || !window.isSecureContext) {
+        showError(
+          'Camera and microphone access (<code>getUserMedia</code>) only works over <strong>https</strong> or <strong>localhost</strong>. Opening this file directly via <code>file://</code> will fail.<br>' +
+          'Serve it locally and open <code>http://localhost:8000/fog.html</code>:<br>' +
+          '<code>python3 -m http.server 8000</code>'
+        );
+      }
+    }
+
+    function resizeCanvases(preserveFog) {
+      const prevW = canvasW;
+      const prevH = canvasH;
+      let savedFog = null;
+
+      if (preserveFog && prevW > 0 && prevH > 0) {
+        savedFog = document.createElement('canvas');
+        savedFog.width = prevW;
+        savedFog.height = prevH;
+        savedFog.getContext('2d').drawImage(fogCanvas, 0, 0);
+      }
+
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvasW = Math.max(1, Math.round(window.innerWidth * dpr));
+      canvasH = Math.max(1, Math.round(window.innerHeight * dpr));
+
+      mirrorCanvas.width = canvasW;
+      mirrorCanvas.height = canvasH;
+      fogCanvas.width = canvasW;
+      fogCanvas.height = canvasH;
+      frostCanvas.width = canvasW;
+      frostCanvas.height = canvasH;
+
+      if (savedFog) {
+        fogCtx.save();
+        fogCtx.globalCompositeOperation = 'source-over';
+        fogCtx.clearRect(0, 0, canvasW, canvasH);
+        fogCtx.drawImage(savedFog, 0, 0, canvasW, canvasH);
+        fogCtx.restore();
+
+        const sx = canvasW / prevW;
+        const sy = canvasH / prevH;
+        targetMouthX *= sx;
+        targetMouthY *= sy;
+        fogCenterX *= sx;
+        fogCenterY *= sy;
+      } else {
+        targetMouthX = canvasW * 0.5;
+        targetMouthY = canvasH * 0.5;
+        fogCenterX = targetMouthX;
+        fogCenterY = targetMouthY;
+        resetFog();
+      }
+    }
+
+    function resetFog() {
+      fogCtx.save();
+      fogCtx.globalCompositeOperation = 'source-over';
+      fogCtx.globalAlpha = 1;
+      fogCtx.filter = 'none';
+      fogCtx.shadowBlur = 0;
+      fogCtx.clearRect(0, 0, canvasW, canvasH);
+      fogCtx.fillStyle = `rgba(255, 255, 255, ${INITIAL_FOG_OPACITY})`;
+      fogCtx.fillRect(0, 0, canvasW, canvasH);
+      fogCtx.restore();
+    }
+
+    // Cover-fit transform for drawing the video mirrored onto canvas
+    function getVideoCoverLayout() {
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+      const scale = Math.max(canvasW / vw, canvasH / vh);
+      const drawW = vw * scale;
+      const drawH = vh * scale;
+      const offsetX = (canvasW - drawW) * 0.5;
+      const offsetY = (canvasH - drawH) * 0.5;
+      return { drawW, drawH, offsetX, offsetY };
+    }
+
+    function drawMirroredVideo(targetCtx) {
+      const { drawW, drawH, offsetX, offsetY } = getVideoCoverLayout();
+      targetCtx.save();
+      targetCtx.translate(canvasW, 0);
+      targetCtx.scale(-1, 1);
+      targetCtx.drawImage(video, offsetX, offsetY, drawW, drawH);
+      targetCtx.restore();
+    }
+
+    // Map normalized MediaPipe coordinates (from raw unmirrored video) into mirrored canvas pixels
+    function landmarkToCanvas(lm) {
+      const { drawW, drawH, offsetX, offsetY } = getVideoCoverLayout();
+      return {
+        x: offsetX + (1 - lm.x) * drawW,
+        y: offsetY + lm.y * drawH
+      };
+    }
+
+    function dist2D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    // Scatter 12 soft breath blobs onto fogCanvas
+    function addBreathFog(strength) {
+      const shortEdge = Math.min(canvasW, canvasH);
+      const reachX = BREATH_REACH_RATIO * shortEdge;
+      const reachY = reachX / BREATH_SPREAD_RATIO;
+      const centerX = fogCenterX;
+      const centerY = fogCenterY + 0.06 * shortEdge;
+
+      fogCtx.save();
+      fogCtx.globalCompositeOperation = 'source-over';
+      fogCtx.shadowBlur = 0;
+      fogCtx.filter = 'none';
+
+      for (let i = 0; i < BREATH_BLOBS_PER_BURST; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radial = Math.pow(Math.random(), 0.72);
+        const bx = centerX + Math.cos(angle) * reachX * radial;
+        const by = centerY + Math.sin(angle) * reachY * radial;
+
+        const blobRadius = shortEdge * (0.055 + Math.random() * 0.065);
+        const drawSize = breathStamp.size * (blobRadius / breathStamp.baseRadius);
+        const edgeFalloff = 1 - 0.35 * radial;
+
+        fogCtx.globalAlpha = BREATH_BLOB_OPACITY * strength * edgeFalloff;
+        fogCtx.drawImage(
+          breathStamp.canvas,
+          bx - drawSize * 0.5,
+          by - drawSize * 0.5,
+          drawSize,
+          drawSize
+        );
+      }
+
+      fogCtx.restore();
+    }
+
+    // Erase a single brush dot at pen down using destination-out
+    function eraseBrushDot(x, y) {
+      const radius = brushRadiusCss * dpr;
+      fogCtx.save();
+      fogCtx.globalCompositeOperation = 'destination-out';
+      fogCtx.fillStyle = 'rgba(0, 0, 0, 1)';
+      fogCtx.shadowColor = 'rgba(0, 0, 0, 1)';
+      fogCtx.shadowBlur = radius * 0.32;
+      fogCtx.beginPath();
+      fogCtx.arc(x, y, radius * 0.9, 0, Math.PI * 2);
+      fogCtx.fill();
+      fogCtx.restore();
+    }
+
+    // Erase a smooth quadratic curve segment using destination-out
+    function eraseBrushCurve(x0, y0, cpx, cpy, x1, y1) {
+      const radius = brushRadiusCss * dpr;
+      fogCtx.save();
+      fogCtx.globalCompositeOperation = 'destination-out';
+      fogCtx.strokeStyle = 'rgba(0, 0, 0, 1)';
+      fogCtx.lineWidth = radius * 1.8;
+      fogCtx.lineCap = 'round';
+      fogCtx.lineJoin = 'round';
+      fogCtx.shadowColor = 'rgba(0, 0, 0, 1)';
+      fogCtx.shadowBlur = radius * 0.32;
+      fogCtx.beginPath();
+      fogCtx.moveTo(x0, y0);
+      fogCtx.quadraticCurveTo(cpx, cpy, x1, y1);
+      fogCtx.stroke();
+      fogCtx.restore();
+    }
+
+    // Stamp one soft radial gradient for fist wipe using destination-out (0.34 peak -> ~66% 1 pass, ~89% 2 passes)
+    function stampFistWipe(x, y, radius) {
+      fogCtx.save();
+      fogCtx.globalCompositeOperation = 'destination-out';
+      fogCtx.shadowBlur = 0;
+      const grad = fogCtx.createRadialGradient(x, y, 0, x, y, radius);
+      grad.addColorStop(0.0, `rgba(0, 0, 0, ${FIST_WIPE_STAMP_OPACITY})`);
+      grad.addColorStop(0.5, 'rgba(0, 0, 0, 0.28)');
+      grad.addColorStop(0.8, 'rgba(0, 0, 0, 0.10)');
+      grad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+      fogCtx.fillStyle = grad;
+      fogCtx.beginPath();
+      fogCtx.arc(x, y, radius, 0, Math.PI * 2);
+      fogCtx.fill();
+      fogCtx.restore();
+    }
+
+    function liftPen() {
+      if (isDrawing && hasStrokePoint) {
+        eraseBrushCurve(prevMidX, prevMidY, prevPtX, prevPtY, prevPtX, prevPtY);
+      }
+      isDrawing = false;
+      hasStrokePoint = false;
+      consecutivePointFrames = 0;
+      consecutiveReleasedFrames = 0;
+      handMissingSince = 0;
+    }
+
+    function resetFistState() {
+      isFistActive = false;
+      consecutiveFistFrames = 0;
+      hasLastWipe = false;
+      wipeCarry = 0;
+    }
+
+    function fingerExtensionRatio(tip, pip, wrist) {
+      const pipDist = dist2D(pip, wrist);
+      return pipDist > 0 ? dist2D(tip, wrist) / pipDist : 0;
+    }
+
+    // Handle MediaPipe FaceDetection results
+    function onFaceResults(results) {
+      if (!isRunning) return;
+      const detections = results.detections;
+      if (!detections || detections.length === 0) return;
+
+      const det = detections[0];
+      let mouthNorm = null;
+      if (det.landmarks && det.landmarks.length > 3) {
+        mouthNorm = det.landmarks[3];
+      } else if (det.boundingBox) {
+        mouthNorm = {
+          x: det.boundingBox.xCenter,
+          y: det.boundingBox.yCenter + det.boundingBox.height * 0.25
+        };
+      }
+
+      if (mouthNorm) {
+        const pt = landmarkToCanvas(mouthNorm);
+        targetMouthX = pt.x;
+        targetMouthY = pt.y;
+      }
+    }
+
+    // Handle MediaPipe Hands results
+    function onHandResults(results) {
+      if (!isRunning) return;
+      const now = performance.now();
+      const multi = results.multiHandLandmarks;
+
+      if (!multi || multi.length === 0) {
+        handVisible = false;
+        consecutivePointFrames = 0;
+        resetFistState();
+        if (isDrawing) {
+          if (handMissingSince === 0) {
+            handMissingSince = now;
+          } else if (now - handMissingSince >= HAND_VANISH_GRACE_MS) {
+            liftPen();
+          }
+        }
+        return;
+      }
+
+      const wasMissing = !handVisible;
+      handVisible = true;
+      handMissingSince = 0;
+
+      const rawLm = multi[0];
+      const lm = new Array(rawLm.length);
+      for (let i = 0; i < rawLm.length; i++) {
+        lm[i] = landmarkToCanvas(rawLm[i]);
+      }
+
+      const wrist = lm[0];
+      const thumbTip = lm[4];
+      const indexMcp = lm[5];
+      const indexPip = lm[6];
+      const indexTip = lm[8];
+      const middleMcp = lm[9];
+      const middlePip = lm[10];
+      const middleTip = lm[12];
+      const ringPip = lm[14];
+      const ringTip = lm[16];
+      const pinkyMcp = lm[17];
+      const pinkyPip = lm[18];
+      const pinkyTip = lm[20];
+
+      // Finger extension ratios relative to wrist (scale-invariant)
+      const indexRatio = fingerExtensionRatio(indexTip, indexPip, wrist);
+      const middleRatio = fingerExtensionRatio(middleTip, middlePip, wrist);
+      const ringRatio = fingerExtensionRatio(ringTip, ringPip, wrist);
+      const pinkyRatio = fingerExtensionRatio(pinkyTip, pinkyPip, wrist);
+
+      // Fist: all four fingers curled (tip closer to wrist than middle PIP joint)
+      const isFist =
+        indexRatio < FIST_CURLED_RATIO &&
+        middleRatio < FIST_CURLED_RATIO &&
+        ringRatio < FIST_CURLED_RATIO &&
+        pinkyRatio < FIST_CURLED_RATIO;
+
+      // OK sign: middle/ring/pinky extended (at least 2 of 3 open) so curved OK loop never confuses with a fist
+      const extendedOthers =
+        (middleRatio > OK_OTHER_EXTENDED_RATIO ? 1 : 0) +
+        (ringRatio > OK_OTHER_EXTENDED_RATIO ? 1 : 0) +
+        (pinkyRatio > OK_OTHER_EXTENDED_RATIO ? 1 : 0);
+      const isOkPosture = extendedOthers >= 2;
+
+      // Pinch ratio normalized by wrist-to-middle-knuckle distance
+      const handScale = dist2D(wrist, middleMcp);
+      const pinchDist = dist2D(thumbTip, indexTip);
+      const pinchRatio = handScale > 0 ? pinchDist / handScale : 1;
+
+      // Closed fist: NEVER draw; immediately lift pen, and only wipe when actively swiping
+      if (isFist) {
+        if (isDrawing) {
+          liftPen();
+        }
+        consecutivePointFrames = 0;
+        consecutiveFistFrames++;
+        isFistActive = true;
+
+        const knuckleSpan = dist2D(indexMcp, pinkyMcp);
+        const handWidth = Math.max(knuckleSpan, handScale);
+        const wipeRadius = FIST_WIPE_RADIUS_MULT * handWidth;
+
+        // Palm/fist center
+        const fistX = (wrist.x + indexMcp.x + middleMcp.x + lm[13].x + pinkyMcp.x) * 0.2;
+        const fistY = (wrist.y + indexMcp.y + middleMcp.y + lm[13].y + pinkyMcp.y) * 0.2;
+
+        // Wait a few confirmed fist frames and require actual movement before wiping
+        if (consecutiveFistFrames < FIST_CONFIRM_FRAMES || !hasLastWipe) {
+          hasLastWipe = true;
+          lastWipeX = fistX;
+          lastWipeY = fistY;
+          wipeCarry = 0;
+          return;
+        }
+
+        const dx = fistX - lastWipeX;
+        const dy = fistY - lastWipeY;
+        const moveDist = Math.hypot(dx, dy);
+        const maxJump = FIST_WIPE_JUMP_RATIO * Math.max(canvasW, canvasH);
+
+        if (moveDist > maxJump) {
+          // Tracking jump guard: skip interpolation and stamp once at new position
+          stampFistWipe(fistX, fistY, wipeRadius);
+          wipeCarry = 0;
+        } else if (moveDist > 0) {
+          const step = Math.max(4 * dpr, wipeRadius * 0.5);
+          const ux = dx / moveDist;
+          const uy = dy / moveDist;
+          let traveled = step - wipeCarry;
+          let stamps = 0;
+
+          while (traveled <= moveDist && stamps < FIST_WIPE_MAX_STAMPS) {
+            stampFistWipe(lastWipeX + ux * traveled, lastWipeY + uy * traveled, wipeRadius);
+            traveled += step;
+            stamps++;
+          }
+
+          if (stamps >= FIST_WIPE_MAX_STAMPS) {
+            wipeCarry = 0;
+          } else {
+            wipeCarry = moveDist - (traveled - step);
+          }
+        }
+
+        lastWipeX = fistX;
+        lastWipeY = fistY;
+        return;
+      }
+
+      // Not a fist
+      resetFistState();
+
+      // Track pinch point (midpoint of thumb tip & index tip)
+      rawPinchX = (thumbTip.x + indexTip.x) * 0.5;
+      rawPinchY = (thumbTip.y + indexTip.y) * 0.5;
+
+      // OK-sign pinch state machine with hysteresis
+      if (!isDrawing) {
+        consecutiveReleasedFrames = 0;
+        if (isOkPosture && pinchRatio < PINCH_DOWN_THRESHOLD) {
+          isDrawing = true;
+          smooth1X = rawPinchX;
+          smooth1Y = rawPinchY;
+          brushX = rawPinchX;
+          brushY = rawPinchY;
+          prevPtX = rawPinchX;
+          prevPtY = rawPinchY;
+          prevMidX = rawPinchX;
+          prevMidY = rawPinchY;
+          hasStrokePoint = true;
+          eraseBrushDot(brushX, brushY);
+
+          if (!starInitialized || (starAlpha < 0.02 && hoverAlpha < 0.02)) {
+            starX = rawPinchX;
+            starY = rawPinchY;
+            starInitialized = true;
+          }
+        }
+      } else {
+        // Prevent cross-screen streak if hand briefly vanished and reappeared far away
+        if (wasMissing && Math.hypot(rawPinchX - prevPtX, rawPinchY - prevPtY) > 0.25 * canvasW) {
+          liftPen();
+          return;
+        }
+
+        if (pinchRatio > PINCH_UP_THRESHOLD) {
+          consecutiveReleasedFrames++;
+          if (consecutiveReleasedFrames >= RELEASE_CONSECUTIVE_FRAMES) {
+            liftPen();
+          }
+        } else {
+          consecutiveReleasedFrames = 0;
+        }
+      }
+    }
+
+    // Sample microphone RMS, update asymmetric noise floor, return breath strength in [0, 1]
+    function sampleBreathStrength(now) {
+      if (!analyser || !audioData) return 0;
+
+      analyser.getFloatTimeDomainData(audioData);
+      let sumSq = 0;
+      for (let i = 0; i < audioData.length; i++) {
+        const s = audioData[i];
+        sumSq += s * s;
+      }
+      const level = Math.sqrt(sumSq / audioData.length);
+
+      // Brief warmup on stream start once real audio samples arrive
+      if (audioWarmupFrames < 12) {
+        if (level === 0) return 0;
+        audioWarmupFrames++;
+        noiseFloor = audioWarmupFrames === 1 ? level : noiseFloor * 0.75 + level * 0.25;
+        return 0;
+      }
+
+      // Asymmetric floor tracking: 5% down when below, 0.08% up when above
+      if (level < noiseFloor) {
+        noiseFloor += (level - noiseFloor) * FLOOR_DECAY_DOWN;
+      } else {
+        noiseFloor += (level - noiseFloor) * FLOOR_RISE_UP;
+      }
+
+      // Ignore 300ms after any keystroke
+      if (now - lastKeystrokeTime < KEYSTROKE_MUTE_MS) {
+        return 0;
+      }
+
+      const triggerLevel = noiseFloor + BREATH_TRIGGER_OFFSET;
+      if (level <= triggerLevel) {
+        return 0;
+      }
+
+      const span = BREATH_FULL_OFFSET - BREATH_TRIGGER_OFFSET;
+      return Math.min(1, (level - triggerLevel) / span);
+    }
+
+    // Update two-pass brush smoothing & draw quadratic curve segments
+    function updateBrushAndDraw(now) {
+      if (isDrawing && !handVisible && handMissingSince > 0 && now - handMissingSince >= HAND_VANISH_GRACE_MS) {
+        liftPen();
+      }
+
+      if (isDrawing && handVisible && !isFistActive) {
+        // Two-pass smoothing: 0.45 then 0.22
+        smooth1X += (rawPinchX - smooth1X) * SMOOTH_PASS1_EASE;
+        smooth1Y += (rawPinchY - smooth1Y) * SMOOTH_PASS1_EASE;
+        brushX += (smooth1X - brushX) * SMOOTH_PASS2_EASE;
+        brushY += (smooth1Y - brushY) * SMOOTH_PASS2_EASE;
+
+        const tremorThreshold = TREMOR_WIDTH_RATIO * canvasW;
+        const stepDist = Math.hypot(brushX - prevPtX, brushY - prevPtY);
+        if (stepDist >= tremorThreshold) {
+          const midX = (prevPtX + brushX) * 0.5;
+          const midY = (prevPtY + brushY) * 0.5;
+          eraseBrushCurve(prevMidX, prevMidY, prevPtX, prevPtY, midX, midY);
+          prevPtX = brushX;
+          prevPtY = brushY;
+          prevMidX = midX;
+          prevMidY = midY;
+        }
+      }
+
+      // Update glowing pinch star & subtle hover aim ring (chases hand at 0.55)
+      if (handVisible && !isFistActive) {
+        if (!starInitialized) {
+          starX = rawPinchX;
+          starY = rawPinchY;
+          starInitialized = true;
+        } else {
+          starX += (rawPinchX - starX) * STAR_EASE;
+          starY += (rawPinchY - starY) * STAR_EASE;
+        }
+
+        if (isDrawing) {
+          starAlpha += (1 - starAlpha) * 0.35;
+          hoverAlpha += (0 - hoverAlpha) * 0.35;
+        } else {
+          starAlpha += (0 - starAlpha) * 0.24;
+          hoverAlpha += (1 - hoverAlpha) * 0.22;
+        }
+      } else {
+        starAlpha += (0 - starAlpha) * 0.24;
+        hoverAlpha += (0 - hoverAlpha) * 0.28;
+      }
+    }
+
+    function drawHoverAim(targetCtx, x, y, alpha) {
+      if (alpha < 0.015) return;
+      const ringRadius = Math.max(6, brushRadiusCss * 0.55) * dpr;
+
+      targetCtx.save();
+      targetCtx.globalAlpha = alpha * 0.55;
+      targetCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      targetCtx.lineWidth = 1.5 * dpr;
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, ringRadius, 0, Math.PI * 2);
+      targetCtx.stroke();
+
+      targetCtx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, 2 * dpr, 0, Math.PI * 2);
+      targetCtx.fill();
+      targetCtx.restore();
+    }
+
+    function drawGlowingStar(targetCtx, x, y, alpha) {
+      if (alpha < 0.015) return;
+
+      const haloRadius = 24 * dpr;
+      const spikeOuter = 11 * dpr;
+      const spikeWaist = 1.9 * dpr;
+      const coreRadius = 3.2 * dpr;
+
+      targetCtx.save();
+      targetCtx.globalAlpha = alpha;
+      targetCtx.globalCompositeOperation = 'lighter';
+
+      // Soft warm glow halo
+      const halo = targetCtx.createRadialGradient(x, y, 0, x, y, haloRadius);
+      halo.addColorStop(0.0, 'rgba(255, 253, 245, 0.85)');
+      halo.addColorStop(0.32, 'rgba(255, 248, 232, 0.38)');
+      halo.addColorStop(1.0, 'rgba(255, 248, 232, 0)');
+      targetCtx.fillStyle = halo;
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, haloRadius, 0, Math.PI * 2);
+      targetCtx.fill();
+
+      // 4-point sparkle star
+      targetCtx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      targetCtx.beginPath();
+      targetCtx.moveTo(x, y - spikeOuter);
+      targetCtx.quadraticCurveTo(x + spikeWaist * 0.5, y - spikeWaist * 0.5, x + spikeOuter, y);
+      targetCtx.quadraticCurveTo(x + spikeWaist * 0.5, y + spikeWaist * 0.5, x, y + spikeOuter);
+      targetCtx.quadraticCurveTo(x - spikeWaist * 0.5, y + spikeWaist * 0.5, x - spikeOuter, y);
+      targetCtx.quadraticCurveTo(x - spikeWaist * 0.5, y - spikeWaist * 0.5, x, y - spikeOuter);
+      targetCtx.closePath();
+      targetCtx.fill();
+
+      // Bright core
+      targetCtx.fillStyle = '#ffffff';
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, coreRadius, 0, Math.PI * 2);
+      targetCtx.fill();
+
+      targetCtx.restore();
+    }
+
+    // Render all three stacked layers onto the main canvas
+    function renderMirrorFrame(includeStar) {
+      // Layer 1: Mirrored sharp camera
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      drawMirroredVideo(ctx);
+      ctx.restore();
+
+      // Layer 3: Frost — blurred, brightened, tinted camera masked by Layer 2 (fogCanvas)
+      frostCtx.save();
+      frostCtx.globalCompositeOperation = 'source-over';
+      frostCtx.filter = 'none';
+      frostCtx.fillStyle = FROST_TINT_RGB;
+      frostCtx.fillRect(0, 0, canvasW, canvasH);
+
+      frostCtx.filter = `blur(${FROST_BLUR_CSS * dpr}px) brightness(${FROST_BRIGHTNESS})`;
+      drawMirroredVideo(frostCtx);
+
+      frostCtx.filter = 'none';
+      frostCtx.fillStyle = `rgba(242, 238, 231, ${FROST_TINT_ALPHA})`;
+      frostCtx.fillRect(0, 0, canvasW, canvasH);
+
+      frostCtx.globalCompositeOperation = 'destination-in';
+      frostCtx.drawImage(fogCanvas, 0, 0);
+      frostCtx.restore();
+
+      // Composite frost onto main canvas
+      ctx.drawImage(frostCanvas, 0, 0);
+
+      // Hover aim ring & glowing star at pinch point
+      if (includeStar) {
+        drawHoverAim(ctx, starX, starY, hoverAlpha);
+        drawGlowingStar(ctx, starX, starY, starAlpha);
+      }
+    }
+
+    // Single requestAnimationFrame loop (no MediaPipe camera_utils)
+    function tick() {
+      if (!isRunning) return;
+      rafId = requestAnimationFrame(tick);
+
+      frameCount++;
+      const now = performance.now();
+
+      // Feed frames to MediaPipe only when previous call has resolved
+      if (video.readyState >= 2) {
+        if (!handsBusy) {
+          handsBusy = true;
+          hands.send({ image: video }).then(() => {
+            handsBusy = false;
+          });
+        }
+
+        if (frameCount % FACE_DETECT_INTERVAL === 0 && !faceBusy) {
+          faceBusy = true;
+          faceDetection.send({ image: video }).then(() => {
+            faceBusy = false;
+          });
+        }
+      }
+
+      // Ease fog centre toward detected mouth at 0.4 per frame
+      fogCenterX += (targetMouthX - fogCenterX) * FOG_CENTER_EASE;
+      fogCenterY += (targetMouthY - fogCenterY) * FOG_CENTER_EASE;
+
+      // Sample mic breath (always update noise floor even while drawing)
+      const micStrength = sampleBreathStrength(now);
+      const breathStrength = spaceHeld ? 1.0 : micStrength;
+
+      // Pause fogging while drawing; scatter blobs every other frame
+      if (!isDrawing && breathStrength > 0 && frameCount % 2 === 0) {
+        addBreathFog(breathStrength);
+      }
+
+      // Update double-smoothed pen & glowing star
+      updateBrushAndDraw(now);
+
+      // Draw mirror
+      if (video.readyState >= 2) {
+        renderMirrorFrame(true);
+      }
+    }
+
+    async function ensureMediaPipe() {
+      if (typeof window.Hands !== 'function' || typeof window.FaceDetection !== 'function') {
+        throw new Error('MediaPipe scripts did not load. Check your internet connection and reload.');
+      }
+
+      if (mediaPipeReady) return;
+
+      // Initialize Hands and FaceDetection sequentially because both MediaPipe builds
+      // share window.createMediapipeSolutionsWasm / createMediapipeSolutionsPackedAssets during bootstrap.
+      if (!hands) {
+        hands = new window.Hands({
+          locateFile: (file) => `${HANDS_CDN}/${file}`
+        });
+        hands.setOptions({
+          maxNumHands: 1,
+          modelComplexity: 1,
+          minDetectionConfidence: 0.6,
+          minTrackingConfidence: 0.55
+        });
+        hands.onResults(onHandResults);
+      }
+      await hands.initialize();
+
+      if (!faceDetection) {
+        faceDetection = new window.FaceDetection({
+          locateFile: (file) => `${FACE_CDN}/${file}`
+        });
+        faceDetection.setOptions({
+          model: 'short',
+          minDetectionConfidence: 0.5
+        });
+        faceDetection.onResults(onFaceResults);
+      }
+      await faceDetection.initialize();
+
+      mediaPipeReady = true;
+    }
+
+    function savePng() {
+      if (!isRunning || video.readyState < 2) return;
+
+      // Render a clean frame without the glowing pinch star
+      renderMirrorFrame(false);
+      const dataUrl = mirrorCanvas.toDataURL('image/png');
+      renderMirrorFrame(true);
+
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+      const link = document.createElement('a');
+      link.download = `fog-${stamp}.png`;
+      link.href = dataUrl;
+      link.click();
+
+      // Tactile camera shutter flash
+      flashEl.classList.add('active');
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          flashEl.classList.remove('active');
+        });
+      });
+    }
+
+    function stopMirror() {
+      isRunning = false;
+      spaceHeld = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (hintTimeoutId) {
+        clearTimeout(hintTimeoutId);
+        hintTimeoutId = 0;
+      }
+
+      liftPen();
+      resetFistState();
+      starAlpha = 0;
+      hoverAlpha = 0;
+      starInitialized = false;
+
+      if (audioCtx) {
+        audioCtx.close();
+        audioCtx = null;
+      }
+      analyser = null;
+      audioData = null;
+
+      if (mediaStream) {
+        const tracks = mediaStream.getTracks();
+        for (let i = 0; i < tracks.length; i++) {
+          tracks[i].stop();
+        }
+        mediaStream = null;
+      }
+      video.srcObject = null;
+
+      hud.classList.remove('visible');
+      hintBar.classList.remove('show');
+      startScreen.classList.remove('hidden');
+      startBtn.disabled = false;
+      startBtn.textContent = 'open mirror';
+    }
+
+    async function startMirror() {
+      clearError();
+
+      if (window.location.protocol === 'file:' || !window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showError(
+          'Camera and microphone access (<code>getUserMedia</code>) only works on <strong>https</strong> or <strong>localhost</strong>. Opening <code>fog.html</code> directly via <code>file://</code> is blocked by the browser.<br>' +
+          'Run a local server in this folder:<br>' +
+          '<code>python3 -m http.server 8000</code>'
+        );
+        return;
+      }
+
+      startBtn.disabled = true;
+      startBtn.textContent = 'starting mirror…';
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: 'user'
+          },
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          }
+        });
+      } catch (err) {
+        startBtn.disabled = false;
+        startBtn.textContent = 'open mirror';
+
+        if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+          showError('Camera or microphone access was refused. Allow both in your browser settings and try again.');
+        } else if (err && (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError')) {
+          showError('No camera or microphone was found on this device.');
+        } else if (err && (err.name === 'NotReadableError' || err.name === 'TrackStartError')) {
+          showError('Your camera or microphone is already in use by another application.');
+        } else {
+          showError(`Could not open camera and microphone: ${err && err.message ? err.message : String(err)}`);
+        }
+        return;
+      }
+
+      mediaStream = stream;
+      video.srcObject = stream;
+      await video.play();
+
+      // Wait until real video dimensions are available
+      if (video.videoWidth === 0) {
+        await new Promise((resolve) => {
+          video.addEventListener('loadedmetadata', resolve, { once: true });
+        });
+      }
+
+      // Initialize Web Audio analyser promptly while user gesture is fresh
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContextCtor();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      const source = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      source.connect(analyser);
+      audioData = new Float32Array(analyser.fftSize);
+      audioWarmupFrames = 0;
+      noiseFloor = 0;
+
+      // Load MediaPipe models sequentially before starting frame loop
+      startBtn.textContent = 'loading hand & face tracking…';
+      try {
+        await ensureMediaPipe();
+      } catch (err) {
+        stopMirror();
+        showError(err && err.message ? err.message : String(err));
+        return;
+      }
+
+      // Reset canvases & state
+      resizeCanvases(false);
+      frameCount = 0;
+      isDrawing = false;
+      hasStrokePoint = false;
+      consecutivePointFrames = 0;
+      consecutiveReleasedFrames = 0;
+      handMissingSince = 0;
+      handVisible = false;
+      starAlpha = 0;
+      hoverAlpha = 0;
+      starInitialized = false;
+      resetFistState();
+
+      isRunning = true;
+      startScreen.classList.add('hidden');
+      hud.classList.add('visible');
+
+      hintBar.classList.add('show');
+      hintTimeoutId = setTimeout(() => {
+        hintBar.classList.remove('show');
+      }, 5000);
+
+      tick();
+    }
+
+    // Event listeners
+    startBtn.addEventListener('click', startMirror);
+
+    brushSlider.addEventListener('input', () => {
+      brushRadiusCss = Number(brushSlider.value);
+    });
+    brushSlider.addEventListener('change', () => {
+      brushSlider.blur();
+    });
+
+    shutterBtn.addEventListener('click', () => {
+      shutterBtn.blur();
+      savePng();
+    });
+
+    window.addEventListener('resize', () => {
+      if (isRunning) {
+        resizeCanvases(true);
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      spaceHeld = false;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      lastKeystrokeTime = performance.now();
+
+      if (!isRunning) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        spaceHeld = true;
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        stopMirror();
+        return;
+      }
+
+      if (e.repeat) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'c') {
+        e.preventDefault();
+        resetFog();
+      } else if (key === 's') {
+        e.preventDefault();
+        savePng();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') {
+        spaceHeld = false;
+      }
+    });
+
+    checkSecureOriginOnLoad();
+  </script>
+</body>
+</html>
